@@ -10,7 +10,10 @@ import express from "express";
 import type { McpConfig, RegisteredTool, CallerContext } from "./types.js";
 import { buildInputSchema } from "./lib/schema.js";
 import { execute } from "./executor.js";
-import { createAdminRouter, getServerSettings, type ManifestStyle } from "./admin-api.js";
+import { createAdminRouter } from "./admin-api.js";
+import { getServerSettings, type ManifestStyle } from "./lib/server-settings.js";
+import { resolveTool } from "./lib/resolve-tool.js";
+import { invalidateLoad } from "./lib/config-status.js";
 import type { LifecycleCtx, ConfigRuntime } from "./lifecycle/pipeline.js";
 import { VERSION } from "./lib/version.js";
 import { invalidate as invalidateValidationCache } from "./connectors/validation.js";
@@ -35,6 +38,7 @@ export class ToolRegistry {
         configName: config.name,
         configDescription: config.description,
         connectorConfig: config.connector,
+        maxResponseChars: config.max_response_chars,
         tool,
       });
     }
@@ -42,6 +46,7 @@ export class ToolRegistry {
 
   unregisterConfig(configId: string): void {
     invalidateValidationCache(configId);
+    invalidateLoad(configId);
     for (const [name, tool] of this.tools) {
       if (tool.configId === configId) {
         this.tools.delete(name);
@@ -82,23 +87,6 @@ function buildManifestView(style: ManifestStyle, registry: ToolRegistry) {
   };
 }
 
-// ── Config Write Lock ─────────────────────────────────────────────
-
-const BLOCKED_WHEN_LOCKED = new Set([
-  "heku.create_config", "heku.update_config", "heku.delete_config",
-  "heku.add_tool",      "heku.remove_tool",   "heku.update_tool",
-  "heku.registry_install", "heku.registry_update", "heku.auth_set",
-]);
-
-function blockedTool(qualifiedName: string, args: Record<string, unknown>): string | null {
-  if (BLOCKED_WHEN_LOCKED.has(qualifiedName)) return qualifiedName;
-  if (qualifiedName === "heku.invoke") {
-    const target = args["tool"];
-    if (typeof target === "string" && BLOCKED_WHEN_LOCKED.has(target)) return target;
-  }
-  return null;
-}
-
 // ── Server factory — wire handlers onto a fresh Server instance ───
 
 function makeServer(
@@ -131,7 +119,7 @@ function makeServer(
     const incomingName = request.params.name;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
 
-    const { manifestStyle, configWriteLock } = getServerSettings();
+    const { manifestStyle } = getServerSettings();
     const { resolve } = buildManifestView(manifestStyle, registry);
     const toolName = resolve(incomingName);
 
@@ -152,61 +140,19 @@ function makeServer(
       ip: transportCtx?.ip,
     };
 
-    // Config Write Lock: block mutating tools from LLM agents
-    if (configWriteLock) {
-      const blocked = blockedTool(toolName, args);
-      if (blocked) {
-        console.error(`[server] WRITE LOCK blocked: ${blocked} (called as ${incomingName})`);
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify({
-                error: `Config Write Lock is enabled — "${blocked}" is blocked. Disable it in heku settings to make config changes.`,
-                lockEnabled: true,
-              }),
-            },
-          ],
-          isError: true,
-        };
-      }
-    }
-
-    const tool = registry.get(toolName);
-    if (!tool) {
+    const found = resolveTool(registry, toolName);
+    if ("failure" in found) {
       return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify({
-              error: `Unknown tool: "${toolName}"`,
-              available: registry.list().map((t) => `${t.configId}.${t.tool.name}`),
-            }),
-          },
-        ],
+        content: [{ type: "text" as const, text: JSON.stringify(found.failure) }],
         isError: true,
       };
     }
 
-    try {
-      const result = await execute(tool, args, caller);
-      return {
-        content: [
-          { type: "text" as const, text: JSON.stringify(result.data, null, 2) },
-        ],
-        isError: !result.success,
-      };
-    } catch (err) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify({ error: (err as Error).message, tool: toolName }),
-          },
-        ],
-        isError: true,
-      };
-    }
+    const result = await execute(found.tool, args, caller);
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(result.data) }],
+      isError: !result.success,
+    };
   });
 
   return server;

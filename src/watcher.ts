@@ -3,13 +3,10 @@ import { watch } from "chokidar";
 import { loadConfigEnv, unloadConfigEnv } from "./lib/env-store.js";
 import type { ToolRegistry } from "./server.js";
 import { loadSingleConfig } from "./loader.js";
-import { connectorRegistry } from "./connectors/registry.js";
 import { recentlySelfWrote } from "./connectors/mcp.js";
-import type { GraphqlConnector } from "./connectors/graphql.js";
-import type { GrpcConnector } from "./connectors/grpc.js";
-import type { SqlConnector } from "./connectors/sql.js";
-import type { MongoConnector } from "./connectors/mongodb.js";
-import type { GraphqlConnectorConfig, GrpcConnectorConfig, SqlConnectorConfig, MongoConnectorConfig, McpConnectorConfig } from "./types.js";
+import type { McpConnectorConfig } from "./types.js";
+import { loadConfig } from "./lib/discovery.js";
+import { forgetStatus, invalidateLoad } from "./lib/config-status.js";
 import { bringServerOnline, takeServerOffline } from "./lifecycle/pipeline.js";
 
 // ── Constants ──────────────────────────────────────────────────────
@@ -134,42 +131,9 @@ export function startWatcher(
         return;
       }
 
-      // Re-introspect GraphQL configs with empty tools
-      if (config.connector.type === "graphql" && config.tools.length === 0) {
-        const gql = connectorRegistry.get("graphql") as GraphqlConnector;
-        await gql.reinitConfig(
-          config.id,
-          config.connector as GraphqlConnectorConfig,
-          config.overlays,
-        );
-        config.tools = gql.getDiscoveredTools(config.id);
-      }
-
-      // Re-discover gRPC configs with empty tools
-      if (config.connector.type === "grpc" && config.tools.length === 0) {
-        const grpc = connectorRegistry.get("grpc") as GrpcConnector;
-        await grpc.reinitConfig(
-          config.id,
-          config.connector as GrpcConnectorConfig,
-          config.overlays,
-        );
-        config.tools = grpc.getDiscoveredTools(config.id);
-      }
-
-      // Reinit SQL pool on add
-      if (config.connector.type === "sql") {
-        const sql = connectorRegistry.get("sql") as SqlConnector;
-        await sql.reinitConfig(config.id, config.connector as SqlConnectorConfig);
-      }
-
-      // Reinit MongoDB client on add
-      if (config.connector.type === "mongodb") {
-        const mongo = connectorRegistry.get("mongodb") as MongoConnector;
-        await mongo.reinitConfig(config.id, config.connector as MongoConnectorConfig);
-      }
-
-      registry.registerConfig(config);
+      const loaded = await loadConfig(config, registry);
       await notifyToolsChanged();
+      if (!loaded) return;
       console.error(
         `[watcher]   ✓ Added "${config.id}" — ${config.tools.length} tools (${registry.size()} total)`,
       );
@@ -202,9 +166,12 @@ export function startWatcher(
 
       console.error(`[watcher] ~ ${path.basename(filePath)}`);
 
+      // A load still in flight is for the old contents.
+      invalidateLoad(configId);
+
       // Remove previous version of this config from the registry
       const oldId = fileToConfigId.get(filePath);
-      if (oldId) registry.unregisterConfig(oldId);
+      registry.unregisterConfig(oldId ?? configId);
 
       const config = loadSingleConfig(filePath);
       if (!config) {
@@ -232,42 +199,9 @@ export function startWatcher(
         return;
       }
 
-      // Re-introspect GraphQL configs with empty tools
-      if (config.connector.type === "graphql" && config.tools.length === 0) {
-        const gql = connectorRegistry.get("graphql") as GraphqlConnector;
-        await gql.reinitConfig(
-          config.id,
-          config.connector as GraphqlConnectorConfig,
-          config.overlays,
-        );
-        config.tools = gql.getDiscoveredTools(config.id);
-      }
-
-      // Re-discover gRPC configs with empty tools
-      if (config.connector.type === "grpc" && config.tools.length === 0) {
-        const grpc = connectorRegistry.get("grpc") as GrpcConnector;
-        await grpc.reinitConfig(
-          config.id,
-          config.connector as GrpcConnectorConfig,
-          config.overlays,
-        );
-        config.tools = grpc.getDiscoveredTools(config.id);
-      }
-
-      // Reinit SQL pool on change
-      if (config.connector.type === "sql") {
-        const sql = connectorRegistry.get("sql") as SqlConnector;
-        await sql.reinitConfig(config.id, config.connector as SqlConnectorConfig);
-      }
-
-      // Reinit MongoDB client on change
-      if (config.connector.type === "mongodb") {
-        const mongo = connectorRegistry.get("mongodb") as MongoConnector;
-        await mongo.reinitConfig(config.id, config.connector as MongoConnectorConfig);
-      }
-
-      registry.registerConfig(config);
+      const loaded = await loadConfig(config, registry);
       await notifyToolsChanged();
+      if (!loaded) return;
       console.error(
         `[watcher]   ↺ Reloaded "${config.id}" — ${config.tools.length} tools (${registry.size()} total)`,
       );
@@ -301,6 +235,7 @@ export function startWatcher(
       // (We still call unregisterConfig inline so the registry is updated
       //  immediately rather than waiting for the async pipeline queue.)
       registry.unregisterConfig(configId);
+      forgetStatus(configId);
       takeServerOffline(configId, "config-deleted");
       console.error(
         `[watcher]   - Removed "${configId}" — ${registry.size()} total tools`,

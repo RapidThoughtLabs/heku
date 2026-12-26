@@ -1,30 +1,45 @@
+/**
+ * search — ranked, compact matches. Each one carries just enough to call it:
+ * the qualified name, one line of description and an argument signature.
+ * Passing an exact tool name returns that tool in more detail.
+ */
+
 import type { ConnectorResult } from "../base.js";
 import type { InternalContext } from "../internal.js";
+import type { RegisteredTool } from "../../types.js";
+import { fail } from "../../lib/tool-error.js";
+import { rankTools } from "../../lib/rank-tools.js";
+import { renderArgs, summarize } from "../../lib/tool-signature.js";
+import { qualifiedName, unknownConfig } from "../../lib/resolve-tool.js";
+import { statusOf } from "../../lib/config-status.js";
 
-interface SearchResult {
-  qualified_name: string;
-  config_id: string;
-  tool: unknown;
-  note?: string;
+const DEFAULT_LIMIT = 5;
+const MAX_LIMIT = 20;
+
+export interface ToolSummary {
+  tool: string;
+  about: string;
+  args?: string;
 }
 
-function score(toolName: string, description: string, query: string): number {
-  const q = query.toLowerCase().replace(/\s+/g, "_");
-  const name = toolName.toLowerCase();
-  const desc = description.toLowerCase();
-
-  if (name === q) return 100;
-  if (name.includes(q) || name.includes(query.toLowerCase())) return 70;
-
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length > 0 && words.every((w) => desc.includes(w))) return 50;
-  if (words.some((w) => name.includes(w) || desc.includes(w))) return 20;
-
-  return 0;
+export function summarizeTool(
+  rt: RegisteredTool,
+  size: { about: number; args: number; depth: number } = { about: 110, args: 240, depth: 1 },
+): ToolSummary {
+  const args = renderArgs(rt.tool.params, { depth: size.depth, maxChars: size.args });
+  return {
+    tool: qualifiedName(rt),
+    about: summarize(rt.tool.description || rt.tool.name, size.about),
+    ...(args ? { args } : {}),
+  };
 }
 
-function makeNote(description: string): string {
-  return description.length > 80 ? description.slice(0, 77) + "..." : description;
+export const describeTool = (rt: RegisteredTool): ToolSummary =>
+  summarizeTool(rt, { about: 600, args: 3000, depth: 3 });
+
+export function toInteger(value: unknown, fallback: number, min: number, max: number): number {
+  const n = Math.floor(Number(value ?? fallback));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 }
 
 export async function handleSearch(
@@ -33,67 +48,55 @@ export async function handleSearch(
 ): Promise<ConnectorResult> {
   const query = (args.query as string | undefined)?.trim() ?? "";
   const configFilter = args.config as string | undefined;
+  const limit = toInteger(args.limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
 
   if (!query && !configFilter) {
-    return { success: false, data: { error: "Provide a query, a config filter, or both." } };
+    return fail("invalid_args", "Provide a query, a config, or both.", "fix_args");
   }
 
-  const all = ctx.registry.list();
-  let candidates: typeof all;
-  if (!configFilter) {
-    candidates = all;
-  } else {
-    const exact = all.filter((rt) => rt.configId === configFilter);
-    candidates = exact.length > 0 ? exact : all.filter((rt) => rt.configId.includes(configFilter));
+  let candidates = ctx.registry.list();
+  if (configFilter) {
+    const exact = candidates.filter((rt) => rt.configId === configFilter);
+    candidates = exact.length > 0 ? exact : candidates.filter((rt) => rt.configId.includes(configFilter));
+    if (candidates.length === 0) {
+      const status = statusOf(configFilter);
+      if (status?.state === "loading") {
+        return fail("config_loading", `"${configFilter}" is still loading its tools.`, "wait");
+      }
+      if (status?.state === "failed") {
+        return fail("config_failed", `"${configFilter}" did not load: ${status.reason}`, "no");
+      }
+      return { success: false, data: unknownConfig(ctx.registry, configFilter) };
+    }
   }
 
-  // Query-less with a config filter: list every tool in that config.
-  if (!query) {
+  // An exact tool name gets the detailed view of that one tool.
+  if (query && !/\s/.test(query)) {
+    const wanted = query.toLowerCase();
+    const exact = candidates.filter(
+      (rt) => qualifiedName(rt).toLowerCase() === wanted || rt.tool.name.toLowerCase() === wanted,
+    );
+    if (exact.length === 1) {
+      return { success: true, data: { matches: [describeTool(exact[0]!)] } };
+    }
+  }
+
+  const ranked = query ? rankTools(candidates, query) : candidates;
+  if (ranked.length === 0) {
     return {
       success: true,
       data: {
-        exact:       [],
-        partial:     [],
-        description: [],
-        related:     candidates.map((rt) => ({
-          qualified_name: `${rt.configId}.${rt.tool.name}`,
-          config_id: rt.configId,
-          tool: rt.tool,
-          note: makeNote(rt.tool.description ?? rt.tool.name),
-        })),
+        matches: [],
+        next: "Try fewer or broader words, or call list_configs to see what is available.",
       },
     };
-  }
-
-  const buckets: Record<number, SearchResult[]> = { 100: [], 70: [], 50: [], 20: [] };
-
-  for (const rt of candidates) {
-    let s = score(rt.tool.name, rt.tool.description ?? "", query);
-    // With an active config filter the candidates are already scoped — surface
-    // every tool at minimum "related" so none silently vanish due to a loose query.
-    if (s === 0 && configFilter) s = 20;
-    if (s === 0) continue;
-
-    const result: SearchResult = {
-      qualified_name: `${rt.configId}.${rt.tool.name}`,
-      config_id: rt.configId,
-      tool: rt.tool,
-    };
-
-    if (s < 100) {
-      result.note = makeNote(rt.tool.description ?? rt.tool.name);
-    }
-
-    buckets[s]!.push(result);
   }
 
   return {
     success: true,
     data: {
-      exact:       buckets[100],
-      partial:     buckets[70],
-      description: buckets[50],
-      related:     buckets[20],
+      matches: ranked.slice(0, limit).map((rt) => summarizeTool(rt)),
+      ...(ranked.length > limit ? { more: ranked.length - limit } : {}),
     },
   };
 }

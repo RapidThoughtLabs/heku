@@ -9,8 +9,11 @@ import type { IConnector, ConnectorResult } from "./base.js";
 import { runInstall } from "../lib/install-runner.js";
 import { fingerprintInstall, readSentinel, writeSentinel } from "../lib/install-state.js";
 import { buildChildEnv } from "../lib/env-store.js";
-import { getServerSettings } from "../admin-api.js";
+import { getServerSettings } from "../lib/server-settings.js";
 import { setRuntimeState } from "../lifecycle/pipeline.js";
+import { fail } from "../lib/tool-error.js";
+
+const DEFAULT_CONNECT_TIMEOUT_MS = 60_000;
 
 /** ConfigIds the connector recently wrote to disk — watcher imports this to skip self-triggered hot-reloads. */
 export const recentlySelfWrote = new Set<string>();
@@ -27,37 +30,12 @@ export class McpConnector implements IConnector {
   readonly type = "mcp" as const;
 
   private children = new Map<string, McpChild>();
-  private pendingConfigs: Array<{ configId: string; config: McpConnectorConfig; filePath?: string }> = [];
-
-  addConfig(configId: string, config: McpConnectorConfig, filePath?: string): void {
-    this.pendingConfigs.push({ configId, config, filePath });
-  }
-
-  async init(): Promise<void> {
-    const results = await Promise.allSettled(
-      this.pendingConfigs.map(({ configId, config, filePath }) =>
-        this._spawnChild(configId, config, filePath),
-      ),
-    );
-
-    for (let i = 0; i < results.length; i++) {
-      const r = results[i];
-      const { configId } = this.pendingConfigs[i]!;
-      if (r.status === "rejected") {
-        console.error(`[mcp-connector] Failed to connect to "${configId}":`, r.reason);
-      }
-    }
-
-    this.pendingConfigs = [];
-  }
-
   async execute(tool: RegisteredTool, args: Record<string, unknown>): Promise<ConnectorResult> {
     const child = this.children.get(tool.configId);
     if (!child) {
-      return {
-        success: false,
-        data: { error: `MCP child "${tool.configId}" not connected` },
-      };
+      return fail("not_connected", `The MCP server "${tool.configId}" is not connected.`, "no", {
+        next: "Call list_configs to see why, and tell the user.",
+      });
     }
 
     try {
@@ -84,13 +62,18 @@ export class McpConnector implements IConnector {
         data = result.content;
       }
 
-      return { success: !result.isError, data };
+      if (result.isError) {
+        const text = typeof data === "string" ? data : undefined;
+        return text
+          ? fail("tool_failed", text, "check_first", { detail: text.length > 300 ? text : undefined })
+          : { success: false, data };
+      }
+      return { success: true, data };
     } catch (err) {
-      // Pass MCP errors through verbatim — no custom wrapping
-      return {
-        success: false,
-        data: { error: (err as Error).message, tool: tool.tool.name },
-      };
+      const message = (err as Error).message;
+      // -32602 is the protocol's "invalid params": nothing ran.
+      const badParams = (err as { code?: number }).code === -32602;
+      return fail("mcp_error", message, badParams ? "fix_args" : "check_first");
     }
   }
 
@@ -198,9 +181,15 @@ export class McpConnector implements IConnector {
     }
 
     const client = new Client({ name: "heku", version: VERSION }, {});
-    await client.connect(transport);
-
-    const toolsResult = await client.listTools();
+    const timeout = config.connect_timeout_ms ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    let toolsResult: Awaited<ReturnType<Client["listTools"]>>;
+    try {
+      await client.connect(transport, { timeout });
+      toolsResult = await client.listTools(undefined, { timeout });
+    } catch (err) {
+      await client.close().catch(() => {});
+      throw err;
+    }
     const rawTools: ToolDef[] = toolsResult.tools.map((t) => ({
       name: t.name,
       description: t.description ?? "",
@@ -272,8 +261,8 @@ export class McpConnector implements IConnector {
 
   // ── Internal ──────────────────────────────────────────────────────
 
-  /** Used by init() at startup: checks settings/active, runs install, connects. */
-  private async _spawnChild(configId: string, config: McpConnectorConfig, filePath?: string): Promise<void> {
+  /** Used at startup: checks settings/active, runs install, connects. */
+  async startConfig(configId: string, config: McpConnectorConfig, filePath?: string): Promise<void> {
     const settings = getServerSettings();
 
     // Skip inactive configs — park in installed state

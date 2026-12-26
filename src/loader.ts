@@ -508,6 +508,9 @@ function validateMcpConnectorConfig(raw: Record<string, unknown>, file: string):
     ...(raw.install_timeout_ms ? { install_timeout_ms: raw.install_timeout_ms as number } : {}),
     ...(raw.install_check_command ? { install_check_command: raw.install_check_command as string } : {}),
     ...(raw.active !== undefined ? { active: raw.active as boolean } : {}),
+    ...(typeof raw.connect_timeout_ms === "number" && raw.connect_timeout_ms > 0
+      ? { connect_timeout_ms: raw.connect_timeout_ms }
+      : {}),
   };
 }
 
@@ -786,6 +789,10 @@ export function validateConfig(raw: unknown, file: string): McpConfig {
     ? c.overlays as Record<string, ToolOverlay>
     : undefined;
 
+  const limits = typeof c.max_response_chars === "number" && c.max_response_chars >= 0
+    ? { max_response_chars: c.max_response_chars }
+    : {};
+
   // ── Discoverable connectors ────────────────────────────────────────
   const DISCOVERABLE_TYPES: ConnectorType[] = ["mcp", "graphql", "grpc"];
   if (DISCOVERABLE_TYPES.includes(connector.type)) {
@@ -810,6 +817,7 @@ export function validateConfig(raw: unknown, file: string): McpConfig {
       ...(overlays ? { overlays } : {}),
       connector,
       tools,
+      ...limits,
     };
   }
 
@@ -825,6 +833,7 @@ export function validateConfig(raw: unknown, file: string): McpConfig {
     ...(description ? { description } : {}),
     connector,
     tools,
+    ...limits,
   };
 }
 

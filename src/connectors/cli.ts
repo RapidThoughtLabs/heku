@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import type { CliConnectorConfig, RegisteredTool, ToolDef } from "../types.js";
 import type { IConnector, ConnectorResult } from "./base.js";
 import { buildChildEnv } from "../lib/env-store.js";
+import { fail } from "../lib/tool-error.js";
 
 export class CliConnector implements IConnector {
   readonly type = "cli" as const;
@@ -31,7 +32,8 @@ export class CliConnector implements IConnector {
         child.stdin.end();
       }
 
-      child.on("close", (code: number | null) => {
+      const started = Date.now();
+      child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
         const exitCode = code ?? 1;
         let data: unknown = { stdout: stdout.trim(), stderr: stderr.trim() };
 
@@ -39,7 +41,31 @@ export class CliConnector implements IConnector {
           try { data = JSON.parse(stdout); } catch { /* keep raw */ }
         }
 
-        resolve({ success: exitCode === 0, status: exitCode, data });
+        if (exitCode === 0) {
+          resolve({ success: true, status: exitCode, data });
+          return;
+        }
+
+        const timedOut = signal !== null && Date.now() - started >= timeout;
+        resolve(fail(
+          timedOut ? "timeout" : "command_failed",
+          timedOut
+            ? `Command was stopped after ${timeout / 1000}s.`
+            : signal ? `Command was killed by ${signal}.` : `Command exited with code ${exitCode}.`,
+          signal ? "check_first" : "fix_args",
+          {
+            status: exitCode,
+            next: signal
+              ? "Check what the command changed before running it again."
+              : "Read the output in detail and correct the arguments.",
+            detail: {
+              exit_code: code,
+              timed_out: timedOut,
+              stderr: stderr.trim().slice(-450),
+              ...(stderr.trim() ? {} : { stdout: stdout.trim().slice(-450) }),
+            },
+          },
+        ));
       });
 
       child.on("error", (err: Error) => reject(err));

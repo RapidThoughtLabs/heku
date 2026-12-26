@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > Console (UI) changes are tracked separately in [`client/CHANGELOG.md`](client/CHANGELOG.md).
 
+## [0.5.0] - 2026-12-26
+
+### Breaking
+- **`search` returns a different shape** — `{ matches: [{ tool, about, args }], more }` instead of `exact` / `partial` / `description` / `related` buckets of full definitions. Results are ranked and limited (default 5, max 20). An exact tool name returns that one tool in more detail.
+- **`list_tools` and `get_tool` return signatures**, not full definitions, and `list_tools` is paged (`offset`, `limit`, `next_offset`). Use `get_config` for a tool's raw definition.
+- **Every failure has the same shape** — `{ error, message, retry, next, detail? }`, where `retry` is `fix_args`, `wait`, `check_first` or `no`.
+- **Unknown argument names are rejected** instead of silently ignored (`validate_input: false` still opts out).
+- **Responses are compact JSON and capped** at 32,000 characters; whole array items are dropped and the total is reported. Set `max_response_chars` on a config to change it, or `0` to turn it off.
+- **SQLite needs `better-sqlite3` installed** alongside heku (`npm install better-sqlite3`).
+
+### Fixed
+- **Config Write Lock bypass** — nesting `invoke` inside `invoke` got past the lock.
+- SQL configs with credentials never connected. Credentials added after startup now work without a restart (SQL and MongoDB).
+- Postgres query timeouts were not applied.
+- `{{param}}` in HTTP paths was sent literally.
+- An empty 201/204 response was reported as an error.
+- GraphQL errors alongside `null` data were reported as success.
+- Empty lists disappeared from responses, leaving `{}`.
+- SQLite could not load its native binding from the published package.
+
+### Changed
+- **Startup no longer waits for discovery** — GraphQL, gRPC and MCP configs load in the background. Calling one that is still loading says to retry, and `list_configs` shows configs that failed and why. MCP configs accept `connect_timeout_ms` (default 60s).
+- **Much smaller install** — the package has no runtime dependencies to download.
+- `search`, `list_tools` and `get_tool` cost a small fraction of the context they did on large schemas.
+
 ## [0.4.0] - 2026-07-25
 
 ### Added
@@ -74,7 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial public release on npm as `@rapidthoughtlabs/mcpone`.
 - Single dynamic MCP server that turns JSON configs into working API tools.
 
-[Unreleased]: https://github.com/RapidThoughtLabs/heku/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/RapidThoughtLabs/heku/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/RapidThoughtLabs/heku/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/RapidThoughtLabs/heku/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/RapidThoughtLabs/heku/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/RapidThoughtLabs/heku/compare/v0.3.0...v0.3.1

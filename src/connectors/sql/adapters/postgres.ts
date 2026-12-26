@@ -7,9 +7,9 @@ import { applyRowCap } from "../lib/apply-row-cap.js";
 import { resolveCredentials } from "../lib/resolve-credentials.js";
 
 export const adapter: SqlAdapter = {
-  async createPool(config: SqlConnectorConfig): Promise<SqlPool> {
+  async createPool(configId: string, config: SqlConnectorConfig): Promise<SqlPool> {
     const pg = await loadDriver();
-    const creds = resolveCredentials(config.type, config);
+    const creds = resolveCredentials(configId, config);
 
     const pool: Pool = new pg.Pool({
       connectionString: creds.connectionString,
@@ -31,7 +31,7 @@ export const adapter: SqlAdapter = {
 
         const client = await pool.connect();
         try {
-          await client.query(`SET LOCAL statement_timeout = ${opts.timeout_ms}`);
+          await client.query(`SET statement_timeout = ${Math.floor(opts.timeout_ms)}`);
           const r = await client.query(rewritten, values);
           const rows = (r.rows as Record<string, unknown>[]).map(normalizeRow);
           const truncated = mutated && rows.length > opts.max_rows;

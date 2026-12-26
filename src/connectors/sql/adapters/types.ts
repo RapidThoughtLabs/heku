@@ -1,7 +1,7 @@
 import type { SqlConnectorConfig } from "../../../types.js";
 
 export interface SqlAdapter {
-  createPool(config: SqlConnectorConfig): Promise<SqlPool>;
+  createPool(configId: string, config: SqlConnectorConfig): Promise<SqlPool>;
 }
 
 export interface SqlPool {

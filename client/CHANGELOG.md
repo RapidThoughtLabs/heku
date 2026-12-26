@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Tool results are sent to the model once instead of being JSON-encoded twice.
+- Failed tool calls no longer show as successful.
+- Composing a prompt no longer replaces `{{param}}` examples with "(not available)".
+
 ### Added
 - **Custom LLM provider** — alongside OpenAI and Together AI you can now add a
   custom OpenAI-spec inference endpoint. Set an editable **Base URL** and API

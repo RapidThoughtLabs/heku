@@ -75,6 +75,10 @@ export function deleteRuntime(id: string): void {
 
 // ── Queue helpers ──────────────────────────────────────────────────
 
+export function enqueueTask(configId: string, task: () => Promise<void>): void {
+  enqueue(configId, task);
+}
+
 function enqueue(configId: string, task: () => Promise<void>): void {
   const prev = queues.get(configId) ?? Promise.resolve();
   const next = prev

@@ -12,9 +12,6 @@ export interface IConnector {
   /** Execute a tool call. Connector receives config data via tool.connectorConfig. */
   execute(tool: RegisteredTool, args: Record<string, unknown>): Promise<ConnectorResult>;
 
-  /** Called once on server startup. MCP connector spawns child processes here. */
-  init?(): Promise<void>;
-
   /** Called on SIGTERM/SIGINT. MCP connector kills children here. */
   teardown?(): Promise<void>;
 }

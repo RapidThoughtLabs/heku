@@ -49,7 +49,7 @@ REST API. Define each endpoint as a tool. Supports `path`, `query`, `body`, and 
 }
 ```
 
-**Tool fields:** `name`, `description`, `method` (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`), `path` (supports `{{param}}` placeholders), `params[]`, `body_template?`, `response_map?`, `error_map?`
+**Tool fields:** `name`, `description`, `method` (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`), `path` (supports `{{param}}` or `{param}` placeholders), `params[]`, `body_template?`, `response_map?`, `error_map?`
 
 **Param locations:** `path` · `query` · `body` · `header`
 
@@ -133,6 +133,8 @@ Child MCP server. Spawn any existing MCP server (stdio or SSE) and proxy its too
   "tools": []
 }
 ```
+
+Set `connect_timeout_ms` (default 60000) to limit how long heku waits for the server to answer.
 
 SSE transport:
 
@@ -230,7 +232,7 @@ Filesystem. Read, write, append, delete, or list files. `path_template` supports
 
 ### `sql`
 
-Relational database. Named SQL queries with `:param` placeholders. Supports PostgreSQL, MySQL, and SQLite.
+Relational database. Named SQL queries with `:param` placeholders. Supports PostgreSQL, MySQL, and SQLite (SQLite needs `npm install better-sqlite3`).
 
 ```json
 {
@@ -256,7 +258,7 @@ Relational database. Named SQL queries with `:param` placeholders. Supports Post
 }
 ```
 
-**Connector fields:** `dialect` (`postgres`/`mysql`/`sqlite`), `connection_string_env?` or field-based (`host`, `port`, `database`, `username_env`, `password_env`), `ssl?`, `pool_max?`
+**Connector fields:** `dialect` (`postgres`/`mysql`/`sqlite`), `connection_string_env?` or field-based (`host`, `port`, `database`, `auth: { "type": "basic", "username_env", "token_env" }`), `ssl?`, `pool_max?`
 
 **Tool fields:** `name`, `description`, `params[]`, `sql` (`:name` placeholders only — no `{{}}`, no `?`, no `$N`), `max_rows?` (1–10000), `timeout_ms?`
 

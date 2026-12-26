@@ -1,6 +1,6 @@
 {
   "name": "@rapidthoughtlabs/heku",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A single dynamic MCP server that turns JSON configs into working API tools",
   "type": "module",
   "main": "dist/cli.js",
@@ -37,20 +37,6 @@
   "engines": {
     "node": ">=20.0.0"
   },
-  "dependencies": {
-    "@grpc/grpc-js": "^1.14.3",
-    "@grpc/proto-loader": "^0.8.0",
-    "@modelcontextprotocol/sdk": "^1.27.1",
-    "ajv": "^8.20.0",
-    "ajv-formats": "^3.0.1",
-    "chokidar": "^5.0.0",
-    "concurrently": "^9.2.1",
-    "cors": "^2.8.6",
-    "dotenv": "^17.3.1",
-    "express": "^5.2.1",
-    "jsonpath-plus": "^10.4.0",
-    "protobufjs": "^8.0.0"
-  },
   "peerDependencies": {
     "better-sqlite3": "^11.0.0",
     "mongodb": "^6.10.0",
@@ -72,15 +58,26 @@
     }
   },
   "devDependencies": {
+    "@grpc/grpc-js": "^1.14.3",
+    "@grpc/proto-loader": "^0.8.0",
+    "@modelcontextprotocol/sdk": "^1.27.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^25.3.2",
     "@types/pg": "^8.20.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "better-sqlite3": "^11.10.0",
+    "chokidar": "^5.0.0",
+    "concurrently": "^9.2.1",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "jsonpath-plus": "^10.4.0",
     "mongodb": "^6.21.0",
     "mysql2": "^3.22.3",
     "pg": "^8.20.0",
+    "protobufjs": "^8.0.0",
     "tsup": "^8.5.1",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",

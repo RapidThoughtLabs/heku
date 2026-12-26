@@ -15,7 +15,7 @@
       "description": "Connector type explainer + search contract. Agent reads manifest, calls heku.search, calls tool.",
       "tags": ["core", "discovery"],
       "variables": ["config_catalog"],
-      "content": "**Connector types:**\n- `http` — REST/HTTP API\n- `grpc` — gRPC service\n- `graphql` — GraphQL endpoint\n- `mcp` — upstream MCP server (local-only)\n\nTo use any tool, call `heku.search({query, config?})`. Scope with `config` when you know which config (e.g. `heku.search({query: \"create issue\", config: \"github-http\"})`). Native `heku.*` tools (create_config, add_tool, auth, registry, etc.) are reachable via search.\n\n**Active configs:**\n{{config_catalog}}"
+      "content": "**Connector types:**\n- `http` — REST/HTTP API\n- `grpc` — gRPC service\n- `graphql` — GraphQL endpoint\n- `mcp` — upstream MCP server (local-only)\n\nTo use any tool, call `heku.search({query, config?})`. Scope with `config` when you know which config (e.g. `heku.search({query: \"create issue\", config: \"github-http\"})`). Native `heku.*` tools (create_config, add_tool, auth, registry, etc.) are reachable via search. Search returns tool names with their arguments (`?` marks an optional one). Run one with `heku.invoke({tool, args})`. A failed call says what to do next: follow its `retry` and `next` fields.\n\n**Active configs:**\n{{config_catalog}}"
     },
     {
       "id": "tool-calling-style",

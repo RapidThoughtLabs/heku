@@ -5,6 +5,7 @@ import protobuf from "protobufjs";
 import { resolveAuth } from "../auth/index.js";
 import type { GrpcConnectorConfig, RegisteredTool, ToolDef, ParamDef } from "../types.js";
 import type { IConnector, ConnectorResult } from "./base.js";
+import { fail, type Retry } from "../lib/tool-error.js";
 
 // ── Internal types ─────────────────────────────────────────────────
 
@@ -275,48 +276,11 @@ export class GrpcConnector implements IConnector {
   readonly type = "grpc" as const;
 
   private children = new Map<string, GrpcChild>();
-  private pendingConfigs: Array<{
-    configId: string;
-    config: GrpcConnectorConfig;
-    overlays?: Record<string, { description?: string }>;
-  }> = [];
-
-  addConfig(
-    configId: string,
-    config: GrpcConnectorConfig,
-    overlays?: Record<string, { description?: string }>,
-  ): void {
-    this.pendingConfigs.push({ configId, config, overlays });
-  }
-
-  async init(): Promise<void> {
-    const results = await Promise.allSettled(
-      this.pendingConfigs.map(({ configId, config, overlays }) =>
-        this.discover(configId, config, overlays),
-      ),
-    );
-
-    for (let i = 0; i < results.length; i++) {
-      const r = results[i];
-      const { configId } = this.pendingConfigs[i];
-      if (r.status === "rejected") {
-        console.error(`[grpc-connector] Failed to discover "${configId}":`, r.reason);
-        this.children.set(configId, {
-          configId,
-          config: this.pendingConfigs[i].config,
-          clients: new Map(),
-          tools: [],
-        });
-      }
-    }
-
-    this.pendingConfigs = [];
-  }
-
   getDiscoveredTools(configId: string): ToolDef[] {
     return this.children.get(configId)?.tools ?? [];
   }
 
+  /** (Re-)discover a config's tools. Throws with the reason when it can't. */
   async reinitConfig(
     configId: string,
     config: GrpcConnectorConfig,
@@ -330,11 +294,7 @@ export class GrpcConnector implements IConnector {
       }
       this.children.delete(configId);
     }
-    try {
-      await this.discover(configId, config, overlays);
-    } catch (err) {
-      console.error(`[grpc-connector] Failed to re-discover "${configId}":`, err);
-    }
+    await this.discover(configId, config, overlays);
   }
 
   async teardown(): Promise<void> {
@@ -393,13 +353,14 @@ export class GrpcConnector implements IConnector {
     } catch (err) {
       const svcErr = err as grpc.ServiceError;
       const code = svcErr.code !== undefined ? grpc.status[svcErr.code] : undefined;
-      return {
-        success: false,
-        data: {
-          error: svcErr.message,
-          ...(code ? { grpcStatus: code } : {}),
-        },
-      };
+      const write = !/^(get|list)/i.test(methodName);
+      const retry: Retry =
+        code === "UNAVAILABLE" || code === "RESOURCE_EXHAUSTED" ? "wait" :
+        code === "INVALID_ARGUMENT" || code === "NOT_FOUND" || code === "ALREADY_EXISTS" ||
+        code === "FAILED_PRECONDITION" || code === "OUT_OF_RANGE" ? "fix_args" :
+        code === "UNAUTHENTICATED" || code === "PERMISSION_DENIED" || code === "UNIMPLEMENTED" ? "no" :
+        write ? "check_first" : "wait";
+      return fail(code ? `grpc_${code.toLowerCase()}` : "grpc_error", svcErr.details || svcErr.message, retry);
     }
   }
 
@@ -416,17 +377,9 @@ export class GrpcConnector implements IConnector {
     if (config.proto_path) {
       ({ tools, clients } = await discoverFromProto(configId, config, overlays));
     } else if (config.reflection) {
-      console.error(
-        `[grpc-connector] "${configId}" server reflection not yet supported — add proto_path to config`,
-      );
-      tools = [];
-      clients = new Map();
+      throw new Error("Server reflection is not supported yet — add proto_path to the config");
     } else {
-      console.error(
-        `[grpc-connector] "${configId}" requires proto_path or reflection:true`,
-      );
-      tools = [];
-      clients = new Map();
+      throw new Error("gRPC config requires proto_path");
     }
 
     this.children.set(configId, { configId, config, clients, tools });

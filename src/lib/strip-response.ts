@@ -2,7 +2,7 @@
  * strip-response — structural trimming of upstream tool responses.
  *
  * Removes things that carry no information regardless of intent: base64 blobs,
- * null/empty containers, oversized strings/arrays. Never picks which field
+ * null/empty objects, oversized strings/arrays. Never picks which field
  * "matters" — that's the intent-aware scoring pass (Phase 3).
  */
 
@@ -37,9 +37,10 @@ function looksLikeBase64(s: string, minLen: number): boolean {
   return BASE64_RE.test(s);
 }
 
+/** Empty arrays stay: "none" is an answer. */
 function isEmpty(v: unknown): boolean {
   if (v === null || v === undefined) return true;
-  if (Array.isArray(v)) return v.length === 0;
+  if (Array.isArray(v)) return false;
   if (typeof v === "object") return Object.keys(v as object).length === 0;
   return false;
 }

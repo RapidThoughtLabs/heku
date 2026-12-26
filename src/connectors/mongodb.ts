@@ -17,18 +17,7 @@ type Opts = { maxTimeMS?: number; [k: string]: unknown };
 export class MongoConnector implements IConnector {
   readonly type = "mongodb" as const;
   private children = new Map<string, MongoChild>();
-  private pendingConfigs: Array<{ configId: string; config: MongoConnectorConfig }> = [];
-
-  addConfig(configId: string, config: MongoConnectorConfig): void {
-    this.pendingConfigs.push({ configId, config });
-  }
-
-  async init(): Promise<void> {
-    const pending = this.pendingConfigs.splice(0);
-    for (const { configId, config } of pending) {
-      await this.#openClient(configId, config);
-    }
-  }
+  private opening = new Map<string, Promise<MongoChild>>();
 
   async reinitConfig(configId: string, config: MongoConnectorConfig): Promise<void> {
     const existing = this.children.get(configId);
@@ -36,7 +25,13 @@ export class MongoConnector implements IConnector {
       await existing.client.close().catch(() => {});
       this.children.delete(configId);
     }
-    await this.#openClient(configId, config);
+    this.opening.delete(configId);
+    try {
+      await this.#open(configId, config);
+    } catch (err) {
+      // Not fatal: the next call tries again and reports the reason.
+      console.error(`[mongo-connector] Failed to init "${configId}":`, (err as Error).message);
+    }
   }
 
   async teardown(): Promise<void> {
@@ -47,11 +42,6 @@ export class MongoConnector implements IConnector {
   }
 
   async execute(tool: RegisteredTool, args: Record<string, unknown>): Promise<ConnectorResult> {
-    const child = this.children.get(tool.configId);
-    if (!child) {
-      return { success: false, data: { error: `MongoDB client not initialized for "${tool.configId}"` } };
-    }
-
     const t = tool.tool;
     if (!t.collection) {
       return { success: false, data: { error: `Tool "${t.name}" missing "collection" field` } };
@@ -60,46 +50,53 @@ export class MongoConnector implements IConnector {
       return { success: false, data: { error: `Tool "${t.name}" missing "operation" field` } };
     }
 
+    const child = await this.#open(tool.configId, tool.connectorConfig as MongoConnectorConfig);
     const params = collectParams(tool, args);
     const timeoutMs = Math.min(t.timeout_ms ?? child.config.default_timeout_ms ?? 30_000, 120_000);
     const maxRows = Math.min(t.limit ?? child.config.default_max_rows ?? 1_000, 10_000);
     const coll = child.db.collection(t.collection) as Coll;
 
-    try {
-      switch (t.operation) {
-        case "find":           return await execFind(coll, t, params, timeoutMs, maxRows);
-        case "findOne":        return await execFindOne(coll, t, params, timeoutMs);
-        case "aggregate":      return await execAggregate(coll, t, params, timeoutMs, maxRows);
-        case "insertOne":      return await execInsertOne(coll, t, params, timeoutMs);
-        case "insertMany":     return await execInsertMany(coll, t, params, timeoutMs);
-        case "updateOne":      return await execUpdateOne(coll, t, params, timeoutMs);
-        case "updateMany":     return await execUpdateMany(coll, t, params, timeoutMs);
-        case "deleteOne":      return await execDeleteOne(coll, t, params, timeoutMs);
-        case "deleteMany":     return await execDeleteMany(coll, t, params, timeoutMs);
-        case "countDocuments": return await execCountDocuments(coll, t, params, timeoutMs);
-        case "distinct":       return await execDistinct(coll, t, params, timeoutMs);
-        default:
-          return { success: false, data: { error: `Unknown MongoDB operation: "${t.operation}"` } };
-      }
-    } catch (err) {
-      return { success: false, data: { error: (err as Error).message } };
+    switch (t.operation) {
+      case "find":           return await execFind(coll, t, params, timeoutMs, maxRows);
+      case "findOne":        return await execFindOne(coll, t, params, timeoutMs);
+      case "aggregate":      return await execAggregate(coll, t, params, timeoutMs, maxRows);
+      case "insertOne":      return await execInsertOne(coll, t, params, timeoutMs);
+      case "insertMany":     return await execInsertMany(coll, t, params, timeoutMs);
+      case "updateOne":      return await execUpdateOne(coll, t, params, timeoutMs);
+      case "updateMany":     return await execUpdateMany(coll, t, params, timeoutMs);
+      case "deleteOne":      return await execDeleteOne(coll, t, params, timeoutMs);
+      case "deleteMany":     return await execDeleteMany(coll, t, params, timeoutMs);
+      case "countDocuments": return await execCountDocuments(coll, t, params, timeoutMs);
+      case "distinct":       return await execDistinct(coll, t, params, timeoutMs);
+      default:
+        return { success: false, data: { error: `Unknown MongoDB operation: "${t.operation}"` } };
     }
   }
 
-  async #openClient(configId: string, config: MongoConnectorConfig): Promise<void> {
-    try {
-      const { MongoClient } = await import("mongodb");
-      const uri = resolveUri(configId, config);
-      const client = new MongoClient(uri, { serverSelectionTimeoutMS: 10_000 });
-      await client.connect();
-      const db = client.db(config.database);
-      this.children.set(configId, { configId, config, client, db });
-      console.error(
-        `[mongo-connector] Connected: ${configId}${config.database ? ` (db: ${config.database})` : ""}`,
-      );
-    } catch (err) {
-      console.error(`[mongo-connector] Failed to init "${configId}":`, (err as Error).message);
+  #open(configId: string, config: MongoConnectorConfig): Promise<MongoChild> {
+    const existing = this.children.get(configId);
+    if (existing) return Promise.resolve(existing);
+    let pending = this.opening.get(configId);
+    if (!pending) {
+      pending = (async () => {
+        const { MongoClient } = await import("mongodb");
+        const client = new MongoClient(resolveUri(configId, config), { serverSelectionTimeoutMS: 10_000 });
+        try {
+          await client.connect();
+        } catch (err) {
+          await client.close().catch(() => {});
+          throw err;
+        }
+        const child = { configId, config, client, db: client.db(config.database) };
+        this.children.set(configId, child);
+        console.error(
+          `[mongo-connector] Connected: ${configId}${config.database ? ` (db: ${config.database})` : ""}`,
+        );
+        return child;
+      })().finally(() => this.opening.delete(configId));
+      this.opening.set(configId, pending);
     }
+    return pending;
   }
 }
 
@@ -228,7 +225,7 @@ async function execFindOne(
   const opts: Opts = { maxTimeMS: timeoutMs };
   if (t.projection) opts.projection = t.projection;
   const doc = await coll.findOne(filter, opts as Parameters<Coll["findOne"]>[1]);
-  return { success: true, data: doc !== null ? normalizeDoc(doc) : null };
+  return { success: true, data: doc !== null ? normalizeDoc(doc) : { found: false } };
 }
 
 async function execAggregate(

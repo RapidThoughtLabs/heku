@@ -1,6 +1,7 @@
 import { resolveAuth } from "../auth/index.js";
 import type { GraphqlConnectorConfig, RegisteredTool, ToolDef, ParamDef } from "../types.js";
 import type { IConnector, ConnectorResult } from "./base.js";
+import { fail, fetchFailure, httpFailure } from "../lib/tool-error.js";
 
 // ── Internal types ─────────────────────────────────────────────────
 
@@ -156,13 +157,16 @@ function resolveGqlType(
 
     // Reuse already-resolved properties to avoid re-traversing the same type
     // (common in filter-heavy schemas like Linear where IssueFilter appears in many fields)
-    if (propsCache.has(unwrapped.name)) {
+    // Keyed by depth too: a result resolved near the root nests deeper than
+    // is allowed further down.
+    const cacheKey = `${unwrapped.name}@${depth}`;
+    if (propsCache.has(cacheKey)) {
       return {
         name,
         type: "object",
         required,
         description: description ?? unwrapped.name,
-        properties: propsCache.get(unwrapped.name)!,
+        properties: propsCache.get(cacheKey)!,
         ...(defaultValue != null ? { default: defaultValue } : {}),
       };
     }
@@ -182,7 +186,7 @@ function resolveGqlType(
         typeMap, depth + 1, newVisited, configId, fieldPath, propsCache, stats, field.defaultValue,
       );
     }
-    propsCache.set(unwrapped.name, properties);
+    propsCache.set(cacheKey, properties);
     return {
       name,
       type: "object",
@@ -316,53 +320,18 @@ export class GraphqlConnector implements IConnector {
   readonly type = "graphql" as const;
 
   private children = new Map<string, GraphqlChild>();
-  private pendingConfigs: Array<{
-    configId: string;
-    config: GraphqlConnectorConfig;
-    overlays?: Record<string, { description?: string }>;
-  }> = [];
-
-  addConfig(
-    configId: string,
-    config: GraphqlConnectorConfig,
-    overlays?: Record<string, { description?: string }>,
-  ): void {
-    this.pendingConfigs.push({ configId, config, overlays });
-  }
-
-  async init(): Promise<void> {
-    const results = await Promise.allSettled(
-      this.pendingConfigs.map(({ configId, config, overlays }) =>
-        this.introspect(configId, config, overlays),
-      ),
-    );
-
-    for (let i = 0; i < results.length; i++) {
-      const r = results[i];
-      const { configId } = this.pendingConfigs[i];
-      if (r.status === "rejected") {
-        console.error(`[graphql-connector] Failed to introspect "${configId}":`, r.reason);
-      }
-    }
-
-    this.pendingConfigs = [];
-  }
-
   getDiscoveredTools(configId: string): ToolDef[] {
     return this.children.get(configId)?.tools ?? [];
   }
 
+  /** (Re-)discover a config's tools. Throws with the reason when it can't. */
   async reinitConfig(
     configId: string,
     config: GraphqlConnectorConfig,
     overlays?: Record<string, { description?: string }>,
   ): Promise<void> {
     this.children.delete(configId);
-    try {
-      await this.introspect(configId, config, overlays);
-    } catch (err) {
-      console.error(`[graphql-connector] Failed to re-introspect "${configId}":`, err);
-    }
+    await this.introspect(configId, config, overlays);
   }
 
   async teardown(): Promise<void> {
@@ -377,14 +346,8 @@ export class GraphqlConnector implements IConnector {
       "Accept": "application/json",
     };
 
-    if (config.auth) {
-      try {
-        const authHeaders = resolveAuth(config.auth, tool.configId);
-        Object.assign(headers, authHeaders);
-      } catch (err) {
-        return { success: false, data: { error: (err as Error).message } };
-      }
-    }
+    // A missing credential is reported by the executor.
+    if (config.auth) Object.assign(headers, resolveAuth(config.auth, tool.configId));
 
     if (config.headers) Object.assign(headers, config.headers);
 
@@ -398,10 +361,12 @@ export class GraphqlConnector implements IConnector {
       : args;
 
     const timeout = config.timeout_ms ?? DEFAULT_TIMEOUT_MS;
+    const write = /^\s*mutation\b/i.test(query);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
     let response: Response;
+    let text: string;
     try {
       response = await fetch(config.endpoint, {
         method: "POST",
@@ -409,42 +374,57 @@ export class GraphqlConnector implements IConnector {
         body: JSON.stringify({ query, variables }),
         signal: controller.signal,
       });
+      text = await response.text();
     } catch (err) {
-      clearTimeout(timeoutId);
-      if ((err as Error).name === "AbortError") {
-        return { success: false, data: { error: `Request timed out after ${timeout / 1000}s` } };
-      }
-      return { success: false, data: { error: (err as Error).message } };
+      return fetchFailure(err, { url: config.endpoint, write, timeoutMs: timeout });
     } finally {
       clearTimeout(timeoutId);
     }
 
     let body: unknown;
     try {
-      body = await response.json();
+      body = JSON.parse(text);
     } catch {
-      return { success: false, data: { error: "Invalid JSON response", status: response.status } };
+      body = undefined;
     }
 
-    const envelope = body as { data?: unknown; errors?: unknown[] };
+    const envelope = (body ?? {}) as { data?: unknown; errors?: Array<{ message?: string }> };
+    const errors = (envelope.errors ?? []).slice(0, 3).map((e) => e?.message ?? JSON.stringify(e));
+    const rootValues = envelope.data && typeof envelope.data === "object" ? Object.values(envelope.data) : [];
+    const nothingCameBack = envelope.data == null || rootValues.every((v) => v === null);
 
-    if (envelope.errors && envelope.data == null) {
-      return { success: false, data: { errors: envelope.errors } };
+    if (response.status === 401 || response.status === 403 || response.status === 429 ||
+        (!response.ok && errors.length === 0)) {
+      return httpFailure(response, body ?? text, { write, configId: tool.configId, hasAuth: !!config.auth });
+    }
+    if (errors.length > 0 && nothingCameBack) {
+      return fail("graphql_error", errors.join("; "), write ? "check_first" : "fix_args", {
+        status: response.status,
+        next: write
+          ? "Check whether the change happened; if not, correct the arguments."
+          : "Correct the arguments named in the message.",
+      });
+    }
+    if (envelope.data === undefined) {
+      return fail("bad_response", `HTTP ${response.status} returned no GraphQL data.`, write ? "check_first" : "no", {
+        status: response.status,
+        detail: text.slice(0, 300),
+      });
     }
 
-    if (envelope.data !== undefined) {
-      let data = envelope.data;
-      if (tool.tool.response_map && typeof data === "object" && data !== null) {
-        const mapped: Record<string, unknown> = {};
-        for (const [key, pathKey] of Object.entries(tool.tool.response_map)) {
-          mapped[key] = (data as Record<string, unknown>)[pathKey];
-        }
-        data = mapped;
+    let data = envelope.data;
+    if (tool.tool.response_map && typeof data === "object" && data !== null) {
+      const mapped: Record<string, unknown> = {};
+      for (const [key, pathKey] of Object.entries(tool.tool.response_map)) {
+        mapped[key] = (data as Record<string, unknown>)[pathKey];
       }
-      return { success: true, data };
+      data = mapped;
     }
-
-    return { success: false, data: { error: response.statusText, status: response.status } };
+    // Some of it worked: keep the data and say what did not.
+    if (errors.length > 0 && data && typeof data === "object") {
+      data = { ...data, warnings: errors.map((m) => m.slice(0, 200)) };
+    }
+    return { success: true, data };
   }
 
   // ── Internal ──────────────────────────────────────────────────────
@@ -482,6 +462,7 @@ export class GraphqlConnector implements IConnector {
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
     let response: Response;
+    let body: unknown;
     try {
       response = await fetch(config.endpoint, {
         method: "POST",
@@ -489,40 +470,20 @@ export class GraphqlConnector implements IConnector {
         body: JSON.stringify({ query: INTROSPECTION_QUERY }),
         signal: controller.signal,
       });
+      if (!response.ok) throw new Error(`Introspection returned HTTP ${response.status}`);
+      body = await response.json().catch(() => {
+        throw new Error("Introspection returned non-JSON");
+      });
     } catch (err) {
-      clearTimeout(timeoutId);
-      const msg =
-        (err as Error).name === "AbortError"
-          ? `Introspection timed out after ${timeout / 1000}s`
-          : (err as Error).message;
-      console.error(`[graphql-connector] "${configId}" introspection failed: ${msg}`);
-      this.children.set(configId, { configId, config, tools: [] });
-      return;
+      const e = err as Error & { cause?: { code?: string } };
+      if (e.name === "AbortError") throw new Error(`Introspection timed out after ${timeout / 1000}s`);
+      throw new Error(e.cause?.code ? `Introspection failed: ${e.cause.code}` : e.message);
     } finally {
       clearTimeout(timeoutId);
     }
 
-    if (!response.ok) {
-      console.error(`[graphql-connector] "${configId}" introspection HTTP ${response.status}`);
-      this.children.set(configId, { configId, config, tools: [] });
-      return;
-    }
-
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      console.error(`[graphql-connector] "${configId}" introspection returned non-JSON`);
-      this.children.set(configId, { configId, config, tools: [] });
-      return;
-    }
-
     const schema = (body as { data?: { __schema?: GqlSchema } })?.data?.__schema;
-    if (!schema) {
-      console.error(`[graphql-connector] "${configId}" introspection missing __schema`);
-      this.children.set(configId, { configId, config, tools: [] });
-      return;
-    }
+    if (!schema) throw new Error("Introspection response has no __schema");
 
     const tools = this.buildTools(configId, config, schema, overlays);
     this.children.set(configId, { configId, config, tools });

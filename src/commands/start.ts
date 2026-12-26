@@ -15,6 +15,7 @@ import { initMasterKey, getCachedKeyring } from "../lib/secrets/master-key.js";
 import { getConfigAuth, getAuthVarNames } from "../lib/check-auth.js";
 import { INTERNAL_CONFIG } from "../internal-config.js";
 import { connectorRegistry } from "../connectors/registry.js";
+import { loadConfig, needsDiscovery, startMcpConfig } from "../lib/discovery.js";
 import { HttpConnector } from "../connectors/http.js";
 import { CliConnector } from "../connectors/cli.js";
 import { FileConnector } from "../connectors/file.js";
@@ -25,7 +26,7 @@ import { InternalConnector } from "../connectors/internal.js";
 import { SqlConnector } from "../connectors/sql.js";
 import { MongoConnector } from "../connectors/mongodb.js";
 import { initPipeline, bringServerOnline, takeServerOffline, getRuntime } from "../lifecycle/pipeline.js";
-import { getServerSettings } from "../admin-api.js";
+import { getServerSettings } from "../lib/server-settings.js";
 import type {
   McpConfig,
   HttpConnectorConfig,
@@ -135,34 +136,6 @@ export async function run(args: string[]): Promise<void> {
 
   if (handAuthored.length === 0) {
     log.info("server", `No user configs yet — drop mcp.*.json files in ${configDir} or call heku.registry_install`);
-  }
-
-  // Queue MCP, GraphQL, and gRPC configs for discovery during initAll()
-  for (const config of allConfigs) {
-    if (config.connector.type === "mcp") {
-      const filePath = path.join(configDir, `mcp.${config.id}.json`);
-      mcpConnector.addConfig(config.id, config.connector as McpConnectorConfig, filePath);
-    }
-    if (config.connector.type === "graphql" && config.tools.length === 0) {
-      graphqlConnector.addConfig(
-        config.id,
-        config.connector as GraphqlConnectorConfig,
-        config.overlays,
-      );
-    }
-    if (config.connector.type === "grpc" && config.tools.length === 0) {
-      grpcConnector.addConfig(
-        config.id,
-        config.connector as GrpcConnectorConfig,
-        config.overlays,
-      );
-    }
-    if (config.connector.type === "sql") {
-      sqlConnector.addConfig(config.id, config.connector as SqlConnectorConfig);
-    }
-    if (config.connector.type === "mongodb") {
-      mongoConnector.addConfig(config.id, config.connector as MongoConnectorConfig);
-    }
   }
 
   // ── Startup banner ───────────────────────────────────────────────
@@ -323,27 +296,13 @@ export async function run(args: string[]): Promise<void> {
     }
   }
 
-  // ── Connector lifecycle ──────────────────────────────────────────
-  // Run initAll() BEFORE starting the server so the first tools/list
-  // response already contains GraphQL/gRPC/MCP discovered tools —
-  // no race condition, no tools/list_changed needed on connect.
+  // ── Start server ─────────────────────────────────────────────────
+  // Transports open first. Discovery of MCP, GraphQL and gRPC configs runs
+  // afterwards, so one slow endpoint never delays the handshake.
 
-  await connectorRegistry.initAll();
+  const immediate = allConfigs.filter((c) => !needsDiscovery(c));
+  const discovered = allConfigs.filter((c) => needsDiscovery(c));
 
-  // Inject discovered tools into configs before registering with server
-  for (const config of allConfigs) {
-    if (config.connector.type === "mcp") {
-      config.tools = mcpConnector.getDiscoveredTools(config.id);
-    }
-    if (config.connector.type === "graphql" && config.tools.length === 0) {
-      config.tools = graphqlConnector.getDiscoveredTools(config.id);
-    }
-    if (config.connector.type === "grpc" && config.tools.length === 0) {
-      config.tools = grpcConnector.getDiscoveredTools(config.id);
-    }
-  }
-
-  // Start server with the complete, fully-discovered tool list.
   // Use a ref so the watcher handle can be threaded into the admin router
   // before startWatcher() is actually called (server mounts the admin router first).
   const watcherRef: { pause(): void; resume(): void; isPaused(): boolean } = {
@@ -352,7 +311,7 @@ export async function run(args: string[]): Promise<void> {
     isPaused() { return false; },
   };
 
-  const { registry, notifyToolsChanged } = await startServer(allConfigs, {
+  const { registry, notifyToolsChanged } = await startServer(immediate, {
     http: httpMode,
     port,
     configDir,
@@ -400,4 +359,22 @@ export async function run(args: string[]): Promise<void> {
   watcherRef.pause    = () => liveWatcher.pause();
   watcherRef.resume   = () => liveWatcher.resume();
   watcherRef.isPaused = () => liveWatcher.isPaused();
+
+  // ── Background loading ──────────────────────────────────────────
+
+  // Database tools are already registered; this just opens their connections.
+  for (const config of immediate) {
+    if (config.connector.type === "sql" || config.connector.type === "mongodb") {
+      void loadConfig(config, registry);
+    }
+  }
+
+  for (const config of discovered) {
+    if (config.connector.type === "mcp") {
+      const filePath = path.join(configDir, `mcp.${config.id}.json`);
+      startMcpConfig(config, filePath, mcpConnector, registry, notifyToolsChanged);
+    } else {
+      void loadConfig(config, registry).then((ok) => (ok ? notifyToolsChanged() : undefined));
+    }
+  }
 }

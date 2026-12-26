@@ -12,18 +12,7 @@ interface SqlChild {
 export class SqlConnector implements IConnector {
   readonly type = "sql" as const;
   private children = new Map<string, SqlChild>();
-  private pendingConfigs: Array<{ configId: string; config: SqlConnectorConfig }> = [];
-
-  addConfig(configId: string, config: SqlConnectorConfig): void {
-    this.pendingConfigs.push({ configId, config });
-  }
-
-  async init(): Promise<void> {
-    const pending = this.pendingConfigs.splice(0);
-    for (const { configId, config } of pending) {
-      await this.#openPool(configId, config);
-    }
-  }
+  private opening = new Map<string, Promise<SqlChild>>();
 
   async reinitConfig(configId: string, config: SqlConnectorConfig): Promise<void> {
     const existing = this.children.get(configId);
@@ -31,7 +20,13 @@ export class SqlConnector implements IConnector {
       await existing.pool.close().catch(() => {/* best-effort */});
       this.children.delete(configId);
     }
-    await this.#openPool(configId, config);
+    this.opening.delete(configId);
+    try {
+      await this.#open(configId, config);
+    } catch (err) {
+      // Not fatal: the next call tries again and reports the reason.
+      console.error(`[sql-connector] init "${configId}" (${config.dialect}):`, (err as Error).message);
+    }
   }
 
   async teardown(): Promise<void> {
@@ -42,41 +37,37 @@ export class SqlConnector implements IConnector {
   }
 
   async execute(tool: RegisteredTool, args: Record<string, unknown>): Promise<ConnectorResult> {
-    const child = this.children.get(tool.configId);
-    if (!child) {
-      return { success: false, data: { error: `SQL pool not initialized for "${tool.configId}"` } };
-    }
-
     const sql = tool.tool.sql;
     if (!sql) {
       return { success: false, data: { error: `Tool "${tool.tool.name}" has no "sql" field` } };
     }
 
+    const child = await this.#open(tool.configId, tool.connectorConfig as SqlConnectorConfig);
     const params = collectParams(tool, args);
     const opts = {
       timeout_ms: Math.min(tool.tool.timeout_ms ?? child.config.default_timeout_ms ?? 30_000, 120_000),
       max_rows: Math.min(tool.tool.max_rows ?? child.config.default_max_rows ?? 1_000, 10_000),
     };
 
-    try {
-      const result = await child.pool.query(sql, params, opts);
-      return { success: true, data: result };
-    } catch (err) {
-      return { success: false, data: { error: (err as Error).message } };
-    }
+    const result = await child.pool.query(sql, params, opts);
+    return { success: true, data: result };
   }
 
-  async #openPool(configId: string, config: SqlConnectorConfig): Promise<void> {
-    try {
-      const adapter = await getAdapter(config.dialect);
-      const pool = await adapter.createPool(config);
-      this.children.set(configId, { configId, config, pool });
-    } catch (err) {
-      console.error(
-        `[sql-connector] init "${configId}" (${config.dialect}):`,
-        (err as Error).message,
-      );
+  #open(configId: string, config: SqlConnectorConfig): Promise<SqlChild> {
+    const existing = this.children.get(configId);
+    if (existing) return Promise.resolve(existing);
+    let pending = this.opening.get(configId);
+    if (!pending) {
+      pending = (async () => {
+        const adapter = await getAdapter(config.dialect);
+        const pool = await adapter.createPool(configId, config);
+        const child = { configId, config, pool };
+        this.children.set(configId, child);
+        return child;
+      })().finally(() => this.opening.delete(configId));
+      this.opening.set(configId, pending);
     }
+    return pending;
   }
 }
 

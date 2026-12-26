@@ -14,6 +14,8 @@ import { RESERVED_IDS, validateBaseId, compoundId } from "../../lib/config-rules
 import { loadManifest, removeFromManifest } from "../../registry/auth.js";
 import type { ConnectorResult } from "../base.js";
 import type { InternalContext } from "../internal.js";
+import { allStatuses } from "../../lib/config-status.js";
+import { summarize } from "../../lib/tool-signature.js";
 
 const SELF_ID = RESERVED_IDS[0]!; // "heku" — protected from deletion/overwrite
 
@@ -120,16 +122,30 @@ export async function handleListConfigs(
   ctx: InternalContext,
   _args: Record<string, unknown>,
 ): Promise<ConnectorResult> {
-  const seen = new Map<string, { id: string; name?: string; description?: string }>();
+  interface Entry { id: string; name?: string; description?: string; status?: string; reason?: string }
+  const seen = new Map<string, Entry>();
+  const describe = (id: string, name?: string, description?: string): Entry => ({
+    id,
+    ...(name        && { name }),
+    ...(description && { description: summarize(description, 200) }),
+  });
+
   for (const rt of ctx.registry.list()) {
     if (!seen.has(rt.configId)) {
-      seen.set(rt.configId, {
-        id: rt.configId,
-        ...(rt.configName        && { name:        rt.configName }),
-        ...(rt.configDescription && { description: rt.configDescription }),
-      });
+      seen.set(rt.configId, describe(rt.configId, rt.configName, rt.configDescription));
     }
   }
+
+  // Configs with no tools yet would otherwise just be missing.
+  for (const status of allStatuses()) {
+    if (seen.has(status.id) || status.state === "ready") continue;
+    seen.set(status.id, {
+      ...describe(status.id, status.name, status.description),
+      status: status.state,
+      ...(status.reason && { reason: summarize(status.reason, 160) }),
+    });
+  }
+
   const configs = [...seen.values()].sort((a, b) => a.id.localeCompare(b.id));
   return { success: true, data: { configs } };
 }

@@ -10,6 +10,10 @@ import path from "node:path";
 import { validateConfig } from "../../loader.js";
 import type { ConnectorResult } from "../base.js";
 import type { InternalContext } from "../internal.js";
+import { fail } from "../../lib/tool-error.js";
+import { resolveTool, unknownConfig } from "../../lib/resolve-tool.js";
+import { statusOf } from "../../lib/config-status.js";
+import { describeTool, summarizeTool, toInteger } from "./search-ops.js";
 
 // ── helpers ──────────────────────────────────────────────────────────
 
@@ -178,37 +182,56 @@ export async function handleUpdateTool(
   };
 }
 
+/** Characters of JSON per page, roughly 2,000 tokens. */
+const PAGE_CHARS = 7000;
+
 export async function handleListTools(
   ctx: InternalContext,
   args: Record<string, unknown>,
 ): Promise<ConnectorResult> {
-  const filterById = args.config_id as string | undefined;
+  const scopeId = (args.config_id as string | undefined) ?? "heku";
+  const all = ctx.registry.list().filter((rt) => rt.configId === scopeId);
 
-  const scopeId = filterById ?? "heku";
-  const tools = ctx.registry.list()
-    .filter((rt) => rt.configId === scopeId)
-    .map((rt) => ({
-      qualified_name: `${rt.configId}.${rt.tool.name}`,
-      config_id:      rt.configId,
-      tool:           rt.tool,
-    }));
+  if (all.length === 0) {
+    const status = statusOf(scopeId);
+    if (status?.state === "loading") {
+      return fail("config_loading", `"${scopeId}" is still loading its tools.`, "wait");
+    }
+    if (status?.state === "failed") {
+      return fail("config_failed", `"${scopeId}" did not load: ${status.reason}`, "no");
+    }
+    return { success: false, data: unknownConfig(ctx.registry, scopeId) };
+  }
 
-  return { success: true, data: { tools, total: tools.length } };
+  const offset = toInteger(args.offset, 0, 0, all.length);
+  const limit = toInteger(args.limit, 50, 1, 100);
+  const tools = [];
+  let used = 0;
+  for (const rt of all.slice(offset, offset + limit)) {
+    const entry = summarizeTool(rt, { about: 80, args: 160, depth: 0 });
+    used += JSON.stringify(entry).length;
+    if (used > PAGE_CHARS && tools.length > 0) break;
+    tools.push(entry);
+  }
+
+  const next = offset + tools.length;
+  return {
+    success: true,
+    data: { tools, total: all.length, ...(next < all.length ? { next_offset: next } : {}) },
+  };
 }
 
 export async function handleGetTool(
   ctx: InternalContext,
   args: Record<string, unknown>,
 ): Promise<ConnectorResult> {
-  const qualifiedName = args.qualified_name as string | undefined;
-  if (!qualifiedName) {
-    return { success: false, data: { error: "qualified_name is required (format: config_id.tool_name)" } };
+  const name = args.qualified_name as string | undefined;
+  if (!name) {
+    return fail("invalid_args", "qualified_name is required (config_id.tool_name).", "fix_args");
   }
 
-  const rt = ctx.registry.get(qualifiedName);
-  if (!rt) {
-    return { success: false, data: { error: `Tool "${qualifiedName}" not found` } };
-  }
+  const found = resolveTool(ctx.registry, name);
+  if ("failure" in found) return { success: false, data: found.failure };
 
-  return { success: true, data: { qualified_name: qualifiedName, config_id: rt.configId, tool: rt.tool } };
+  return { success: true, data: describeTool(found.tool) };
 }

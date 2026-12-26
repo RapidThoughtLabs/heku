@@ -2,6 +2,7 @@ import { JSONPath } from "jsonpath-plus";
 import { resolveAuth } from "../auth/index.js";
 import type { HttpConnectorConfig, RegisteredTool } from "../types.js";
 import type { IConnector, ConnectorResult } from "./base.js";
+import { fail, fetchFailure, httpFailure } from "../lib/tool-error.js";
 
 // ── Constants ─────────────────────────────────────────────────────
 
@@ -25,14 +26,33 @@ export class HttpConnector implements IConnector {
   async execute(tool: RegisteredTool, args: Record<string, unknown>): Promise<ConnectorResult> {
     const config = tool.connectorConfig as HttpConnectorConfig;
     const req = this.buildRequest(tool, args, config);
-    const res = await this.executeRequest(req);
-    return this.mapResponse(res, tool, config);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+    const write = req.method !== "GET";
+    try {
+      const response = await fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.body,
+        signal: controller.signal,
+      });
+      // The timer stays armed until the body has been read.
+      const text = await response.text();
+      return this.mapResponse(response, text, tool, config, write);
+    } catch (err) {
+      return fetchFailure(err, { url: req.url, write, timeoutMs: DEFAULT_TIMEOUT_MS });
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   // ── Path Param Interpolation ─────────────────────────────────────
 
   private interpolatePath(pathTemplate: string, params: Record<string, unknown>): string {
-    return pathTemplate.replace(/\{(\w+)\}/g, (match, key: string) => {
+    // Accepts both {id} and {{id}}.
+    return pathTemplate.replace(/\{\{(\w+)\}\}|\{(\w+)\}/g, (_, double: string, single: string) => {
+      const key = double ?? single;
       const val = params[key];
       if (val === undefined || val === null) {
         throw new Error(`Missing required path parameter: "${key}"`);
@@ -182,76 +202,46 @@ export class HttpConnector implements IConnector {
     return { url, method: tool.tool.method!, headers, body };
   }
 
-  // ── Execute Request ───────────────────────────────────────────────
-
-  private async executeRequest(req: PreparedRequest): Promise<Response> {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
-
-    try {
-      return await fetch(req.url, {
-        method: req.method,
-        headers: req.headers,
-        body: req.body,
-        signal: controller.signal,
-      });
-    } catch (err) {
-      if ((err as Error).name === "AbortError") {
-        throw new Error(
-          `Request timed out after ${DEFAULT_TIMEOUT_MS / 1000}s: ${req.method} ${req.url}`,
-        );
-      }
-      throw err;
-    } finally {
-      clearTimeout(timeoutId);
-    }
-  }
-
   // ── Map Response ──────────────────────────────────────────────────
 
-  private async mapResponse(
+  private mapResponse(
     response: Response,
+    text: string,
     tool: RegisteredTool,
     config: HttpConnectorConfig,
-  ): Promise<ConnectorResult> {
+    write: boolean,
+  ): ConnectorResult {
     const status = response.status;
-    let responseBody: unknown;
+    const contentType = response.headers.get("content-type") ?? "";
+    const isJson = /[/+]json\b/i.test(contentType);
 
-    const contentType = response.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      responseBody = await response.json();
-    } else {
-      responseBody = await response.text();
-    }
-
-    // ── 401 Unauthorized — surface as a clear auth failure ──────────
-    if (status === 401) {
-      return {
-        success: false,
-        status: 401,
-        data: {
-          error: "Authentication failed",
-          service: tool.configId,
-          auth_type: config.auth?.type ?? "none",
-          hint:
-            "Your token may have expired or is invalid. " +
-            "Check your .env file and update the relevant environment variable, then retry.",
-          api_response: responseBody,
-        },
-      };
+    let body: unknown = text;
+    if (isJson && text.trim()) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        if (response.ok) {
+          return fail("bad_response", `HTTP ${status} returned invalid JSON.`, write ? "check_first" : "no", {
+            status,
+            detail: text.slice(0, 300),
+          });
+        }
+      }
     }
 
     if (response.ok) {
+      if (!text.trim()) return { success: true, status, data: { ok: true, status } };
       const data = tool.tool.response_map
-        ? this.applyJsonPathMap(tool.tool.response_map, responseBody)
-        : responseBody;
+        ? this.applyJsonPathMap(tool.tool.response_map, body)
+        : body;
       return { success: true, status, data };
     }
 
-    // Error path — apply error_map if defined
-    const data = tool.tool.error_map
-      ? this.applyJsonPathMap(tool.tool.error_map, responseBody)
-      : { error: response.statusText, status, body: responseBody };
-    return { success: false, status, data };
+    const useMap = tool.tool.error_map && body !== null && typeof body === "object";
+    return httpFailure(
+      response,
+      useMap ? this.applyJsonPathMap(tool.tool.error_map!, body) : body,
+      { write, configId: tool.configId, hasAuth: !!config.auth },
+    );
   }
 }

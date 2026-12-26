@@ -18,6 +18,7 @@ export const INTERNAL_CONFIG: McpConfig = {
         { name: "connector",   type: "object",  required: true,  description: "Connector config object. Must include type: 'http'|'cli'|'file'|'grpc'|'graphql'|'mcp'|'sql'|'mongodb' plus type-specific fields (base_url+auth for http, endpoint for grpc/graphql, dialect+database for sql, database for mongodb, etc.)" },
         { name: "tools",       type: "array",   required: false, description: "Array of tool definitions. Required for http/cli/file connectors. Omit or pass [] for grpc/graphql/mcp — tools are auto-discovered." },
         { name: "description", type: "string",  required: false, description: "Description shown to the LLM for namespace discovery" },
+        { name: "overlays",    type: "object",  required: false, description: "Per-tool description overrides for grpc/graphql/mcp" },
         { name: "force",       type: "boolean", required: false, description: "Overwrite an existing config with the same id (default: false)" },
       ],
     },
@@ -39,24 +40,14 @@ export const INTERNAL_CONFIG: McpConfig = {
     {
       name: "search",
       description:
-        "Find tools by name or intent across all configs (or within a specific one). " +
-        "Returns matching tools with full schemas grouped by quality: exact → partial → description → related. " +
-        "Covers both native `heku.*` self-management tools and all loaded service tools. " +
-        "Narrow by config: `github-http` returns only github-http tools; `github` matches github-http and github-cli. " +
-        "Once you have a tool name, call `invoke` with `config_id.tool_name` to execute it.",
+        "Find tools by what you want to do, across all configs or within one. " +
+        "Returns the best matches, each with its full name, a short description and its arguments " +
+        "(`?` marks an optional one). Pass an exact tool name to see that tool in more detail. " +
+        "Then call `invoke` with the name.",
       params: [
-        {
-          name: "query",
-          type: "string",
-          required: true,
-          description: "Tool name, intent, or keyword. E.g. 'create_issue', 'send message', 'list repos'",
-        },
-        {
-          name: "config",
-          type: "string",
-          required: false,
-          description: "Config filter — exact match first, then substring. 'github-http' matches only github-http; 'github' matches github-http and github-cli. Omit to search all configs.",
-        },
+        { name: "query",  type: "string", required: false, description: "Intent or tool name, e.g. 'create issue', 'send message', 'list repos'" },
+        { name: "config", type: "string", required: false, description: "Only search this config, e.g. 'github-http'. 'github' also matches github-cli." },
+        { name: "limit",  type: "number", required: false, description: "Matches to return (default 5, max 20)" },
       ],
     },
     {
@@ -132,18 +123,19 @@ export const INTERNAL_CONFIG: McpConfig = {
     {
       name: "list_tools",
       description:
-        "Returns tools with full schemas ready to call. " +
-        "No args: returns only the native `heku.*` self-management surface. " +
-        "With config_id: returns all tools in that config. " +
-        "For targeted lookup by name or intent, use `heku.search` instead.",
+        "Lists a config's tools with their arguments, one page at a time. " +
+        "Without config_id it lists heku's own management tools. " +
+        "To find a tool by intent, use `search` instead.",
       params: [
-        { name: "config_id", type: "string", required: false, description: "Config ID to list tools for. Omit to list only native heku.* tools." },
+        { name: "config_id", type: "string", required: false, description: "Config to list. Omit for heku's own tools." },
+        { name: "offset",    type: "number", required: false, description: "Start here; use next_offset from the previous page." },
+        { name: "limit",     type: "number", required: false, description: "Tools per page (default 50)" },
       ],
     },
     {
       name: "get_tool",
       description:
-        "Returns the full schema for a single tool by qualified name (config_id.tool_name). " +
+        "Returns one tool's description and arguments by qualified name (config_id.tool_name). " +
         "Use when you already know the tool name.",
       params: [
         { name: "qualified_name", type: "string", required: true, description: "Qualified tool name in format config_id.tool_name (e.g. 'github.create_issue')" },

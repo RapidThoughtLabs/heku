@@ -14,12 +14,6 @@ class ConnectorRegistry {
     return c;
   }
 
-  async initAll(): Promise<void> {
-    for (const c of this.connectors.values()) {
-      if (c.init) await c.init();
-    }
-  }
-
   async teardownAll(): Promise<void> {
     for (const c of this.connectors.values()) {
       if (c.teardown) await c.teardown();

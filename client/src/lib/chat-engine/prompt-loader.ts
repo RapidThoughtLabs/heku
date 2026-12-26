@@ -38,20 +38,22 @@ export function composeSystemPrompt(
   const requiredIds = promptFile.layers.filter((l) => l.required).map((l) => l.id)
   const allIds = [...new Set([...requiredIds, ...template.layers])]
 
-  const contents = allIds
+  const layers = allIds
     .map((id) => promptFile.layers.find((l) => l.id === id))
     .filter((l): l is PromptLayer => l !== undefined)
-    .map((l) => l.content)
 
-  let composed = contents.join('\n\n---\n\n')
+  let composed = layers.map((l) => l.content).join('\n\n---\n\n')
 
   // Replace known variables
   for (const [key, value] of Object.entries(variables)) {
     composed = composed.replaceAll(`{{${key}}}`, value)
   }
 
-  // Remove unreplaced placeholders gracefully
-  composed = composed.replaceAll(/\{\{[^}]+\}\}/g, '(not available)')
+  // A declared variable with no value says so. Other braces are left alone:
+  // the prompts use {{param}} as literal config syntax.
+  for (const key of layers.flatMap((l) => l.variables ?? [])) {
+    composed = composed.replaceAll(`{{${key}}}`, '(not available)')
+  }
 
   return composed
 }

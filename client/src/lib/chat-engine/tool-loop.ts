@@ -41,6 +41,19 @@ function genId(): string {
 // Large payloads (e.g. Context7 doc fetches) cause context-overflow 400s on the next turn.
 const MAX_TOOL_RESULT_CHARS = 32_000
 
+/**
+ * The text the model should see. An MCP result wraps its payload as text inside
+ * a JSON envelope; re-encoding the envelope would roughly double the tokens.
+ */
+function toolResultText(result: unknown): string {
+  const content = (result as { content?: Array<{ type?: string; text?: unknown }> } | null)?.content
+  if (Array.isArray(content) && content.length > 0 &&
+      content.every((c) => c.type === 'text' && typeof c.text === 'string')) {
+    return content.map((c) => c.text).join('\n')
+  }
+  return JSON.stringify(result) ?? ''
+}
+
 /** Convert internal ChatMessage history to OpenAI API wire format */
 function toOpenAIMessages(messages: ChatMessage[], systemPrompt: string): OpenAIMessage[] {
   const result: OpenAIMessage[] = [
@@ -67,7 +80,7 @@ function toOpenAIMessages(messages: ChatMessage[], systemPrompt: string): OpenAI
         result.push({ role: 'assistant', content: msg.content })
       }
     } else if (msg.role === 'tool' && msg.toolResult) {
-      let content = JSON.stringify(msg.toolResult.result)
+      let content = toolResultText(msg.toolResult.result)
       if (content.length > MAX_TOOL_RESULT_CHARS) {
         content = content.slice(0, MAX_TOOL_RESULT_CHARS) + `\n...[truncated — ${content.length} chars total]`
       }

@@ -253,6 +253,12 @@ TypeScript · Node.js (ESM) · `@modelcontextprotocol/sdk` · Express · React 1
 
 > Console (UI) changes are tracked separately in [`client/CHANGELOG.md`](client/CHANGELOG.md).
 
+### 0.5.0
+- **Works with far less context** — `search` returns ranked, one-line signatures; `list_tools` is paged; responses are compact and capped. Breaking: the shapes of `search`, `list_tools` and `get_tool` changed.
+- **Errors say what to do next** — every failure is `{ error, message, retry, next }`.
+- **Instant startup** — slow GraphQL, gRPC and MCP configs load in the background.
+- **Fixes** — Config Write Lock bypass, SQL credentials, `{{param}}` in URLs, empty responses. SQLite now needs `npm install better-sqlite3`.
+
 ### 0.4.0
 - **Secrets encrypted at rest** — `mcp.*.env` files now hold AES-256-GCM ciphertext instead of plaintext tokens, protected by a per-machine master key (OS keychain / DPAPI / `secret-tool`, or a key file). New `heku secrets init | encrypt | rotate | status | decrypt` commands; `heku auth status` shows the active provider.
 - **Console: custom LLM provider** — bring your own OpenAI-spec inference endpoint (base URL, API token, deployment models), with built-in Azure OpenAI auto-detection.

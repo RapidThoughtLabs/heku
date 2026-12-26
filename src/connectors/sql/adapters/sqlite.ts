@@ -6,9 +6,9 @@ import { resolveCredentials } from "../lib/resolve-credentials.js";
 // SQLite adapter — Phase 1.5. Stubbed so the module resolves at compile time.
 // better-sqlite3 is synchronous; no async pool needed.
 export const adapter: SqlAdapter = {
-  async createPool(config: SqlConnectorConfig): Promise<SqlPool> {
+  async createPool(configId: string, config: SqlConnectorConfig): Promise<SqlPool> {
     const Database = await loadDriver();
-    const creds = resolveCredentials(config.type, config);
+    const creds = resolveCredentials(configId, config);
 
     const dbPath = creds.database ?? ":memory:";
     const db = new Database(dbPath);

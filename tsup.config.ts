@@ -23,8 +23,10 @@ export default defineConfig({
   sourcemap: false,
   minify: false,
   shims: true,       // __dirname / __filename shims for ESM
-  noExternal: [/(.*)/],   // bundle ALL npm packages
-  external: nodeBuiltins, // keep Node built-ins external
+  // Bundle every npm package except better-sqlite3: its native binding can't be
+  // bundled, so it is an optional install resolved at runtime.
+  noExternal: [/^(?!better-sqlite3$)/],
+  external: [...nodeBuiltins, "better-sqlite3"],
   // Inject a createRequire shim so CJS packages bundled into ESM can still use require()
   banner: {
     js: `import { createRequire as __createRequire } from 'module'; const require = __createRequire(import.meta.url);`,

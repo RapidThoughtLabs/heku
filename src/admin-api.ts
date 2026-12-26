@@ -15,6 +15,7 @@ import {
 import { loadManifest, removeFromManifest } from "./registry/auth.js";
 import type { RegisteredTool, ParamDef } from "./types.js";
 import { VERSION } from "./lib/version.js";
+import { serverSettings, type ManifestStyle, type ServerLogLevel } from "./lib/server-settings.js";
 import { recentlySelfWrote } from "./connectors/mcp.js";
 import type { LifecycleCtx, ConfigRuntime } from "./lifecycle/pipeline.js";
 
@@ -45,35 +46,8 @@ export interface AdminContext {
   takeServerOffline?: (configId: string, reason: "user-stop" | "config-deleted") => void;
 }
 
-// ── In-memory server settings ─────────────────────────────────────
-// These reset to defaults on process restart, which is intentional.
-// The --debug CLI flag is the durable way to boot with debug logging.
-
-type LogLevel = "debug" | "info" | "warn" | "error";
-export type ManifestStyle = "flat" | "namespaced";
-
-const VALID_LOG_LEVELS: LogLevel[] = ["debug", "info", "warn", "error"];
+const VALID_LOG_LEVELS: ServerLogLevel[] = ["debug", "info", "warn", "error"];
 const VALID_MANIFEST_STYLES: ManifestStyle[] = ["flat", "namespaced"];
-
-const serverSettings: {
-  hotReload: boolean;
-  logLevel: LogLevel;
-  manifestStyle: ManifestStyle;
-  configWriteLock: boolean;
-  blockAutoInstall: boolean;
-  blockAutoStart: boolean;
-} = {
-  hotReload: true,
-  logLevel: "info",
-  manifestStyle: "flat",
-  configWriteLock: false,
-  blockAutoInstall: false,
-  blockAutoStart: false,
-};
-
-export function getServerSettings() {
-  return { ...serverSettings };
-}
 
 const DISCOVERY_FLAT_SET = new Set(["heku.search", "heku.list_tools", "heku.list_configs", "heku.invoke"]);
 const DISCOVERY_TRIO_SET = new Set(["heku.search", "heku.list_tools", "heku.list_configs"]);
@@ -170,11 +144,11 @@ export function createAdminRouter(ctx: AdminContext): Router {
     }
 
     if (body.logLevel !== undefined) {
-      if (!VALID_LOG_LEVELS.includes(body.logLevel as LogLevel)) {
+      if (!VALID_LOG_LEVELS.includes(body.logLevel as ServerLogLevel)) {
         errors.push(`"logLevel" must be one of: ${VALID_LOG_LEVELS.join(", ")}`);
       } else {
-        serverSettings.logLevel = body.logLevel as LogLevel;
-        log.setConsoleLevel(body.logLevel as LogLevel);
+        serverSettings.logLevel = body.logLevel as ServerLogLevel;
+        log.setConsoleLevel(body.logLevel as ServerLogLevel);
         log.info("settings", `logLevel → ${body.logLevel}`);
       }
     }

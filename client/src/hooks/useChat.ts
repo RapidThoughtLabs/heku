@@ -91,7 +91,9 @@ export function useChat() {
             '/tools/call',
             { name, arguments: args },
           )
-          return { ok: result.ok, result: result.result, durationMs: Date.now() - start }
+          // `ok` only says the call reached heku; the tool's outcome is isError.
+          const failed = (result.result as { isError?: boolean } | null)?.isError === true
+          return { ok: result.ok && !failed, result: result.result, durationMs: Date.now() - start }
         } catch (err) {
           return {
             ok: false,

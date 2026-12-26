@@ -104,6 +104,8 @@ export interface McpConnectorConfig {
   command?: string;        // e.g. "npx"
   args?: string[];         // e.g. ["-y", "@modelcontextprotocol/server-github"]
   env?: Record<string, string>;
+  /** How long to wait for the server to answer on connect. Default 60s. */
+  connect_timeout_ms?: number;
   // sse fields
   url?: string;            // e.g. "http://localhost:3001/sse"
 
@@ -266,6 +268,8 @@ export interface McpConfig {
   description?: string;       // shown to LLM for namespace discovery
   api_version?: string;       // informational: upstream API version this config targets (e.g. "v3", "2024-01-01")
   connector: ConnectorConfig;  // one connector per config
+  /** Cap on one tool response, in characters of JSON. Default 32,000; 0 turns it off. */
+  max_response_chars?: number;
   tools: ToolDef[];            // MCP: upstream snapshot refreshed on connect; others: static definitions
   overlays?: Record<string, ToolOverlay>; // curated semantic layer; what LLM and registry see
 }
@@ -277,6 +281,7 @@ export interface RegisteredTool {
   configName?: string;
   configDescription?: string;
   connectorConfig: ConnectorConfig; // data, not an instance
+  maxResponseChars?: number;
   tool: ToolDef;
 }
 

@@ -6,9 +6,9 @@ import { applyRowCap } from "../lib/apply-row-cap.js";
 import { resolveCredentials } from "../lib/resolve-credentials.js";
 
 export const adapter: SqlAdapter = {
-  async createPool(config: SqlConnectorConfig): Promise<SqlPool> {
+  async createPool(configId: string, config: SqlConnectorConfig): Promise<SqlPool> {
     const mysql = await loadDriver();
-    const creds = resolveCredentials(config.type, config);
+    const creds = resolveCredentials(configId, config);
 
     const pool = mysql.createPool({
       uri: creds.connectionString,
