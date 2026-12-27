@@ -253,6 +253,9 @@ TypeScript · Node.js (ESM) · `@modelcontextprotocol/sdk` · Express · React 1
 
 > Console (UI) changes are tracked separately in [`client/CHANGELOG.md`](client/CHANGELOG.md).
 
+### 0.5.1
+- **Fixes** — tools whose `path` is a full URL, or that have their own `base_url`, now call the right address. Credentials are only sent to the config's own host.
+
 ### 0.5.0
 - **Works with far less context** — `search` returns ranked, one-line signatures; `list_tools` is paged; responses are compact and capped. Breaking: the shapes of `search`, `list_tools` and `get_tool` changed.
 - **Errors say what to do next** — every failure is `{ error, message, retry, next }`.

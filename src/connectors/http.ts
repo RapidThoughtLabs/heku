@@ -9,6 +9,23 @@ import { fail, fetchFailure, httpFailure } from "../lib/tool-error.js";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const USER_AGENT = "heku/0.1.0";
 
+const isAbsoluteUrl = (path: string): boolean => /^https?:\/\//i.test(path);
+
+/** Joins a base URL and a path with exactly one slash between them. */
+function joinUrl(base: string, path: string): string {
+  const trimmed = base.replace(/\/+$/, "");
+  if (path === "" || path.startsWith("/") || path.startsWith("?")) return trimmed + path;
+  return `${trimmed}/${path}`;
+}
+
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 // ── Types ─────────────────────────────────────────────────────────
 
 interface PreparedRequest {
@@ -163,16 +180,21 @@ export class HttpConnector implements IConnector {
       }
     }
 
-    // Resolve URL — tool-level base_url takes precedence for microservices
-    const effectiveBaseUrl = tool.tool.base_url ?? config.base_url;
-    const interpolatedPath = this.interpolatePath(tool.tool.path!, pathParams);
-    const url =
-      effectiveBaseUrl.replace(/\/+$/, "") +
-      interpolatedPath +
-      this.buildQueryString(queryParams);
+    // Resolve URL. A path that is already a full URL is used as it is; otherwise
+    // it goes after the tool's own base_url, or the connector's. The check is on
+    // the template, so an argument can never change the host.
+    const pathTemplate = tool.tool.path!;
+    const interpolatedPath = this.interpolatePath(pathTemplate, pathParams);
+    const target = isAbsoluteUrl(pathTemplate)
+      ? interpolatedPath
+      : joinUrl(tool.tool.base_url ?? config.base_url, interpolatedPath);
+    const query = this.buildQueryString(queryParams);
+    const url = query && target.includes("?") ? `${target}&${query.slice(1)}` : target + query;
 
-    // Resolve auth headers — may throw AuthNotConfiguredError
-    const authHeaders = config.auth ? resolveAuth(config.auth, tool.configId) : {};
+    // Credentials go only to the connector's own host, never to a tool that
+    // points somewhere else. May throw AuthNotConfiguredError.
+    const sameHost = originOf(url) !== undefined && originOf(url) === originOf(config.base_url);
+    const authHeaders = config.auth && sameHost ? resolveAuth(config.auth, tool.configId) : {};
 
     // Merge headers: auth overrides Accept; user header params override auth
     const headers: Record<string, string> = {

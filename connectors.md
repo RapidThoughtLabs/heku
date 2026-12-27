@@ -49,7 +49,9 @@ REST API. Define each endpoint as a tool. Supports `path`, `query`, `body`, and 
 }
 ```
 
-**Tool fields:** `name`, `description`, `method` (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`), `path` (supports `{{param}}` or `{param}` placeholders), `params[]`, `body_template?`, `response_map?`, `error_map?`
+**Tool fields:** `name`, `description`, `method` (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`), `path` (supports `{{param}}` or `{param}` placeholders), `params[]`, `base_url?`, `body_template?`, `response_map?`, `error_map?`
+
+**Tools on another host:** give the tool its own `base_url`, or make its `path` a full URL such as `https://geocoding-api.open-meteo.com/v1/search`. The config's `auth` is only sent to the host in the connector's `base_url`, so a tool on another host is called without credentials.
 
 **Param locations:** `path` · `query` · `body` · `header`
 

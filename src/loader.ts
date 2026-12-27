@@ -193,6 +193,13 @@ function validateHttpTool(tool: unknown, file: string): ToolDef {
     params,
   };
 
+  if (t.base_url !== undefined) {
+    if (typeof t.base_url !== "string" || !/^https?:\/\/\S+$/i.test(t.base_url)) {
+      throw new Error(`[${file}] tool "${t.name}".base_url must be a full http(s) URL. Got: ${JSON.stringify(t.base_url)}`);
+    }
+    result.base_url = t.base_url;
+  }
+
   if (t.body_template !== undefined) {
     if (typeof t.body_template !== "object" || t.body_template === null) {
       throw new Error(`[${file}] tool "${t.name}".body_template must be a JSON object`);

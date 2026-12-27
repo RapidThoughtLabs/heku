@@ -18,6 +18,11 @@ import { resolveTool } from "./lib/resolve-tool.js";
 import { isToolError } from "./lib/tool-error.js";
 import { capResponse } from "./lib/cap-response.js";
 import { loadConfig } from "./lib/discovery.js";
+import { validateConfig } from "./loader.js";
+import { loadConfigEnv, unloadConfigEnv } from "./lib/env-store.js";
+import fs from "node:fs";
+import os from "node:os";
+import nodePath from "node:path";
 import { statusOf, forgetStatus } from "./lib/config-status.js";
 import type { McpConfig, ParamDef, ToolDef } from "./types.js";
 
@@ -40,6 +45,7 @@ const server = http.createServer((req, res) => {
   if (path === "/denied") return json(401, { message: "bad credentials" });
   if (path === "/boom") return json(500, { message: "boom ".repeat(500) });
   if (path === "/hang") return; // never answers
+  if (path === "/whoami") return json(200, { auth: req.headers.authorization ?? null });
   if (path === "/gql") return json(200, { data: { thing: null }, errors: [{ message: "Entity not found" }] });
   if (path === "/gql-partial") return json(200, { data: { a: 1, b: null }, errors: [{ message: "b failed" }] });
   return json(200, { path: req.url });
@@ -172,6 +178,70 @@ describe("results that used to look wrong", () => {
     const partial = await execute(tool(`${base}/gql-partial`), {});
     expect(partial.success).toBe(true);
     expect(partial.data).toMatchObject({ a: 1, warnings: ["b failed"] });
+  });
+});
+
+describe("URLs", () => {
+  // Same server under two names, so the two count as different hosts.
+  const other = () => base.replace("127.0.0.1", "localhost");
+  let envDir = "";
+
+  beforeAll(async () => {
+    envDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "heku-url-test-"));
+    const envFile = nodePath.join(envDir, "mcp.urls.env");
+    fs.writeFileSync(envFile, "URL_TEST_TOKEN=secret-token\n");
+    await loadConfigEnv("urls", envFile);
+
+    // Through the loader, as a config file on disk would be.
+    registry.registerConfig(validateConfig({
+      id: "urls",
+      name: "Urls",
+      connector: { type: "http", base_url: `http://127.0.0.1:${closedPort}/v1`, auth: { type: "bearer", token_env: "URL_TEST_TOKEN" } },
+      tools: [
+        get("full", `${base}/search?fixed=1`, [param("name")]),
+        get("own_base", "/items/{id}", [param("id", { location: "path", required: true })], { base_url: `${base}/api/` }),
+        get("full_other", `${other()}/whoami`),
+        get("own_base_other", "/whoami", [], { base_url: other() }),
+      ],
+    }, "mcp.urls.json"));
+    registry.registerConfig({
+      id: "same-host",
+      name: "Same host",
+      connector: { type: "http", base_url: `${base}/`, auth: { type: "bearer", token_env: "URL_TEST_TOKEN" } },
+      tools: [get("no_slash", "whoami"), get("full_same", `${base}/whoami`)],
+    });
+    await loadConfigEnv("same-host", nodePath.join(envDir, "mcp.urls.env"));
+  });
+
+  afterAll(() => {
+    unloadConfigEnv("urls");
+    unloadConfigEnv("same-host");
+    fs.rmSync(envDir, { recursive: true, force: true });
+  });
+
+  it("uses a full-URL path as it is, instead of adding it to base_url", async () => {
+    const r = await call("urls.full", { name: "Pune" });
+    expect(r).toMatchObject({ success: true, data: { path: "/search?fixed=1&name=Pune" } });
+  });
+
+  it("keeps a tool's own base_url from the config file", async () => {
+    const r = await call("urls.own_base", { id: "7" });
+    expect(r).toMatchObject({ success: true, data: { path: "/api/items/7" } });
+  });
+
+  it("joins a path without a leading slash", async () => {
+    expect((await call("same-host.no_slash")).data).toEqual({ auth: "Bearer secret-token" });
+  });
+
+  it("sends credentials only to the config's own host", async () => {
+    expect((await call("same-host.full_same")).data).toEqual({ auth: "Bearer secret-token" });
+    expect((await call("urls.full_other")).data).toEqual({ auth: null });
+    expect((await call("urls.own_base_other")).data).toEqual({ auth: null });
+  });
+
+  it("rejects a tool base_url that is not a full URL", () => {
+    const bad = { id: "bad", name: "Bad", connector: { type: "http", base_url: base }, tools: [get("t", "/x", [], { base_url: "api.example.com" })] };
+    expect(() => validateConfig(bad, "mcp.bad.json")).toThrow(/base_url must be a full http\(s\) URL/);
   });
 });
 

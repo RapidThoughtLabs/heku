@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > Console (UI) changes are tracked separately in [`client/CHANGELOG.md`](client/CHANGELOG.md).
 
+## [0.5.1] - 2026-12-27
+
+### Fixed
+- **A `path` that is a full URL is used as it is.** It was added to the end of `base_url`, so those calls went to a broken address and failed with a 404. This broke 4 of the 6 tools in heku hub's Open-Meteo config.
+- **A tool's own `base_url` is no longer dropped** when its config file loads. It must be a full `http(s)` URL.
+- A `path` without a leading slash is joined to `base_url` with one.
+- Query arguments are added with `&` when the path already has a query string.
+
+### Security
+- The config's `auth` is only sent to the host in the connector's `base_url`. A tool on another host is called without credentials.
+
 ## [0.5.0] - 2026-12-26
 
 ### Breaking
@@ -99,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial public release on npm as `@rapidthoughtlabs/mcpone`.
 - Single dynamic MCP server that turns JSON configs into working API tools.
 
-[Unreleased]: https://github.com/RapidThoughtLabs/heku/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/RapidThoughtLabs/heku/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/RapidThoughtLabs/heku/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/RapidThoughtLabs/heku/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/RapidThoughtLabs/heku/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/RapidThoughtLabs/heku/compare/v0.3.1...v0.3.2
